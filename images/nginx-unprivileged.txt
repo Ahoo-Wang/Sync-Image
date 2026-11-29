@@ -1,0 +1,2 @@
+# 以非 root 用户运行的 nginx（nginxinc 官方），前端 SPA 的基础镜像，比如 platform-ui。
+nginxinc/nginx-unprivileged:1.31.7-alpine
