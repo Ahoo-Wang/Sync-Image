@@ -18,4 +18,4 @@ docker:27-dind docker
 gitea/runner-images:ubuntu-24.04-v26.11.25 runner-images
 gitea/runner-images:ubuntu-22.04-v26.11.25 runner-images
 maven:3.10-eclipse-temurin-21 maven
-alpine/k8s:1.37.2 alpine-k8s
+alpine/k8s:1.37.3 alpine-k8s
