@@ -15,7 +15,7 @@ docker:27-dind docker
 # 不要 -full 变体（约 19GB）。
 # gitea-system 的 runner 设了 runner.node_download: false，JS action 用镜像自带的 Node.js 24
 #（v26.11.25 里是 v24.22.3）。合并 runner-images 的升级前，先确认新镜像里仍是 Node.js 24。
-gitea/runner-images:ubuntu-24.04-v26.11.25 runner-images
-gitea/runner-images:ubuntu-22.04-v26.11.25 runner-images
+gitea/runner-images:ubuntu-24.04-v26.12.01 runner-images
+gitea/runner-images:ubuntu-22.04-v26.12.01 runner-images
 maven:3.10-eclipse-temurin-21 maven
 alpine/k8s:1.37.2 alpine-k8s
