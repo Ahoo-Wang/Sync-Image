@@ -1,1 +1,1 @@
-metabase/metabase:v0.65.7.4
+metabase/metabase:v0.65.8.2
