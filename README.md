@@ -76,6 +76,7 @@ Three workflows run it:
 | Workflow | Runs | Does |
 |---|---|---|
 | [Sync](./.github/workflows/sync.yml) | on changes to `main`, daily at 04:00 UTC, on demand | `mirror.py sync` |
+| [Build Elasticsearch](./.github/workflows/build-elasticsearch.yml) | on changes to `custom/elasticsearch/**`, on demand | builds `ahoo-mirror/elasticsearch:<es>-velocity<vel>-ik` (`analysis-smartcn`, `elasticsearch-script-velocity`, `analysis-ik`) |
 | [Check](./.github/workflows/check.yml) | on every pull request and push to `main` | `mirror.py check` and the unit tests |
 | [Renovate](./.github/workflows/renovate.yml) | daily at 02:00 UTC, on demand | Renovate, then `mirror.py check-prs` |
 

@@ -1,0 +1,78 @@
+name: Build Elasticsearch
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "custom/elasticsearch/**"
+      - ".github/workflows/build-elasticsearch.yml"
+  workflow_dispatch:
+    inputs:
+      es_version:
+        description: "Elasticsearch version (defaults to ARG ES_VERSION in Dockerfile)"
+        required: false
+        type: string
+      velocity_version:
+        description: "elasticsearch-script-velocity version (defaults to ARG VELOCITY_VERSION in Dockerfile)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-elasticsearch
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and push custom Elasticsearch image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve versions
+        id: ver
+        run: |
+          es_version="${{ inputs.es_version }}"
+          if [ -z "$es_version" ]; then
+            es_version=$(awk -F= '/^ARG ES_VERSION=/{print $2; exit}' custom/elasticsearch/Dockerfile)
+          fi
+          velocity_version="${{ inputs.velocity_version }}"
+          if [ -z "$velocity_version" ]; then
+            velocity_version=$(awk -F= '/^ARG VELOCITY_VERSION=/{print $2; exit}' custom/elasticsearch/Dockerfile)
+          fi
+          tag="${es_version}-velocity${velocity_version}-ik"
+          echo "es_version=${es_version}" >> "$GITHUB_OUTPUT"
+          echo "velocity_version=${velocity_version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Building registry.cn-shanghai.aliyuncs.com/ahoo-mirror/elasticsearch:${tag}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-shanghai.aliyuncs.com
+          username: ${{ secrets.ALIYUN_CR_USERNAME }}
+          password: ${{ secrets.ALIYUN_CR_PASSWORD }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: custom/elasticsearch
+          file: custom/elasticsearch/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          build-args: |
+            ES_VERSION=${{ steps.ver.outputs.es_version }}
+            VELOCITY_VERSION=${{ steps.ver.outputs.velocity_version }}
+          tags: |
+            registry.cn-shanghai.aliyuncs.com/ahoo-mirror/elasticsearch:${{ steps.ver.outputs.tag }}
