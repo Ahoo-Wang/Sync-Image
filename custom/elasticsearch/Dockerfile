@@ -1,4 +1,4 @@
-ARG ES_VERSION=9.5.7
+ARG ES_VERSION=9.6.0
 FROM docker.elastic.co/elasticsearch/elasticsearch:${ES_VERSION}
 
 ARG ES_VERSION=9.5.7
