@@ -1,1 +1,1 @@
-ghcr.io/metalbear-co/mirrord:3.292.0
+ghcr.io/metalbear-co/mirrord:3.296.0
