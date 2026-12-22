@@ -25,11 +25,20 @@ jobs:
   sync:
     name: Sync images
     runs-on: ubuntu-latest
-    steps:
+    # A backstop: mirror.py stops by itself after 20 minutes and reports what
+    # is missing, which a cancelled job cannot do.
+    timeout-minutes: 30
+    # The retry job decides whether the run failed. This covers the steps before
+    # Sync; the same setting on the Sync step keeps this job green as well.
+    continue-on-error: true
+    outputs:
+      outcome: ${{ steps.sync.outcome }}
+    steps: &steps
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Install regctl
+        timeout-minutes: 5
         run: |
           version=$(cat .regctl-version)
           curl -fsSL -o /usr/local/bin/regctl \
@@ -38,6 +47,8 @@ jobs:
           regctl version --format '{{.VCSTag}}'
 
       - name: Sync
+        id: sync
+        continue-on-error: ${{ github.job == 'sync' }}
         run: python3 mirror.py sync
         env:
           REGISTRY_USERNAME: ${{ secrets.ALIYUN_CR_USERNAME }}
@@ -45,3 +56,13 @@ jobs:
           # Optional: logged-in pulls have a higher Docker Hub rate limit.
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  # Failed and very slow runs were all on runners with a bad connection to ACR.
+  # A new job gets another runner, and only copies what is still missing.
+  retry:
+    name: Sync again on another runner
+    needs: sync
+    if: ${{ !cancelled() && needs.sync.outputs.outcome != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps: *steps

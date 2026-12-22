@@ -51,8 +51,9 @@ its upstream promises compatibility, and never moves a line out of it:
 | 0.x | minor version | `metabase/metabase:v0.65.3.7` stays on 0.65 |
 | one release line per minor version | minor version | `alpine/k8s:1.37.2` stays on 1.37, `mongo:8.0.38` on 8.0 |
 
-The last row needs the image in the minor-lane rule of
-[`renovate.json`](./renovate.json).
+The last row needs the image in both minor-lane rules of
+[`renovate.json`](./renovate.json): one makes a new minor version wait for
+approval, the other keeps it from hiding the patches of the lane.
 
 - **New lane.** Add a line next to the old one, for example
   `docker:29-dind` next to `docker:27-dind`. Both lanes then stay current.
@@ -67,6 +68,15 @@ The last row needs the image in the minor-lane rule of
   by Renovate, but the mirror still follows what upstream publishes under
   them. A tag with its own scheme can get a versioning rule in
   `renovate.json`, as `gitea/runner-images` (`ubuntu-24.04-v26.11.25`) does.
+- **The custom Elasticsearch image.** Its update waits under "Pending
+  Approval", on a `renovate/custom-*` branch, because it needs a release of
+  [elasticsearch-script-velocity](https://github.com/Ahoo-Wang/elasticsearch-script-velocity/releases)
+  for the same Elasticsearch version. Once that release exists:
+  1. Approve the update on the Dependency Dashboard.
+  2. If the plugin's own version changed too, set `VELOCITY_VERSION` in the
+     [Dockerfile](./custom/elasticsearch/Dockerfile) in the same pull request.
+  3. Choose "Approve workflows to run" there, and merge when Build
+     Elasticsearch passes. `mirror/check` doesn't look at the Dockerfile.
 
 ## How it works
 
@@ -76,7 +86,7 @@ Three workflows run it:
 | Workflow | Runs | Does |
 |---|---|---|
 | [Sync](./.github/workflows/sync.yml) | on changes to `main`, daily at 04:00 UTC, on demand | `mirror.py sync` |
-| [Build Elasticsearch](./.github/workflows/build-elasticsearch.yml) | on changes to `custom/elasticsearch/**`, on demand | builds `ahoo-mirror/elasticsearch:<es>-velocity<vel>-ik` (`analysis-smartcn`, `elasticsearch-script-velocity`, `analysis-ik`) |
+| [Build Elasticsearch](./.github/workflows/build-elasticsearch.yml) | on changes to `custom/elasticsearch/**`, on demand | builds `ahoo-mirror/elasticsearch:<es>-velocity<vel>-ik` (`analysis-smartcn`, `elasticsearch-script-velocity`, `analysis-ik`); on pull requests it only tests the build |
 | [Check](./.github/workflows/check.yml) | on every pull request and push to `main` | `mirror.py check` and the unit tests |
 | [Renovate](./.github/workflows/renovate.yml) | daily at 02:00 UTC, on demand | Renovate, then `mirror.py check-prs` |
 
@@ -85,7 +95,9 @@ which doesn't count against Docker Hub's pull limit. Every mirrored index
 records the digest it was built from. When the two match, there is nothing to
 do. Otherwise sync copies the `linux/amd64` and `linux/arm64` images by digest
 and pushes a new index with just those two. Attestation manifests are left out,
-because ACR rejects them.
+because ACR rejects them. A run stops after 20 minutes and reports what is
+missing. If anything failed, a second job tries again on another runner,
+because some runners have a very slow connection to ACR.
 
 **Check.**
 - Every file in `images/` is named `<group>.txt` or `frozen/<group>.txt`.
@@ -96,15 +108,16 @@ because ACR rejects them.
   never synced.
 - Every lane has one line. Renovate would update two lines in the same lane to
   the same tag.
-- `renovate.json` contains the lane rules.
+- `renovate.json` contains the lane rules, and looks up patches apart from
+  minor versions wherever a lane is a minor version.
 - Mirrored tags are at most 128 characters.
 
 **Renovate pull requests.** Renovate pushes with `GITHUB_TOKEN`, so the Check
-workflow waits for approval on its pull requests. After each Renovate run,
-`mirror.py check-prs` checks what each of them would merge into `main`,
-including that no lane of `main` disappears, and posts the result as the
-`mirror/check` commit status. It only reads the files in the pull request; it
-never runs them.
+and Build Elasticsearch workflows wait for approval on its pull requests. After
+each Renovate run, `mirror.py check-prs` checks what each of them would merge
+into `main`, including that no lane of `main` disappears, and posts the result
+as the `mirror/check` commit status. It only reads the files in the pull
+request; it never runs them.
 
 [`docs/design.md`](./docs/design.md) explains why it works this way.
 
@@ -135,10 +148,12 @@ python3 mirror.py sync
   `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are optional; with them, Docker
   Hub allows more pulls.
 - **A failed sync.** The run's summary and annotations list each image that
-  failed, with the reason. The next daily run tries again; to retry sooner,
-  run the Sync workflow by hand. If Docker Hub refuses with a rate-limit error
+  failed, with the reason. The run is red only if the retry on another runner
+  failed too. The next daily run tries again; to retry sooner, run the Sync
+  workflow by hand. If Docker Hub refuses with a rate-limit error
   (HTTP 429), set the Docker Hub secrets.
 - **A Renovate pull request without checks.** Read its `mirror/check` status.
+  For `renovate/custom-*`, approve the workflows instead.
 - **regctl.** The version is in [`.regctl-version`](./.regctl-version), and
   Renovate updates it.
 - **GitHub Actions.** `GITHUB_TOKEN` cannot push changes to

@@ -1,7 +1,8 @@
 ARG ES_VERSION=9.5.7
 FROM docker.elastic.co/elasticsearch/elasticsearch:${ES_VERSION}
 
-ARG ES_VERSION=9.5.7
+# No default: takes the version above.
+ARG ES_VERSION
 ARG VELOCITY_VERSION=2.0.1
 
 RUN bin/elasticsearch-plugin install --batch analysis-smartcn \

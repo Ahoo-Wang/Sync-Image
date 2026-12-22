@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,8 +20,9 @@ OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 DOCKER_MANIFEST = "application/vnd.docker.distribution.manifest.v2+json"
 MINOR_LANES = {"matchFileNames": ["images/*.txt"], "matchDepNames": ["alpine/k8s"], "matchUpdateTypes": ["minor"],
                "dependencyDashboardApproval": True, "additionalBranchPrefix": mirror.NEW_LANE_PREFIX}
+SEPARATE_PATCHES = {"matchFileNames": ["images/*.txt"], "matchDepNames": ["alpine/k8s"], "separateMinorPatch": True}
 RENOVATE = json.dumps({
-    "packageRules": [*mirror.LANE_RULES, MINOR_LANES],
+    "packageRules": [*mirror.LANE_RULES, MINOR_LANES, SEPARATE_PATCHES],
     "customManagers": [{
         "customType": "regex",
         "managerFilePatterns": [mirror.RENOVATE_FILES],
@@ -127,7 +129,7 @@ class CheckTest(unittest.TestCase):
                          ["images/gitea.txt:1: duplicate of images/docker.txt:1"])
         self.assertEqual(check({"images/gitea.txt": ["node:24.1.0 node"], "images/node.txt": ["node:24.2.0"]}), [
             "images/node.txt:1: Renovate would update this line and images/gitea.txt:1 to the same tag, both are in "
-            'lane 24; keep one line per lane, or add "node" to the minor-lane rule in renovate.json if each of its '
+            'lane 24; keep one line per lane, or add "node" to both minor-lane rules in renovate.json if each of its '
             "minor versions is a release line of its own"])
 
     def test_a_destination_tag_longer_than_128_characters(self):
@@ -155,7 +157,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(check({"images/node.txt": ["node:24.1.0-alpine", "node:24.2.0-alpine"]}), [
             "images/node.txt:2: Renovate would update this line and images/node.txt:1 to the same tag, both are in "
             "lane 24; "
-            'keep one line per lane, or add "node" to the minor-lane rule in renovate.json if each of its minor '
+            'keep one line per lane, or add "node" to both minor-lane rules in renovate.json if each of its minor '
             "versions is a release line of its own"])
 
     def test_each_minor_of_a_0x_version_is_a_lane(self):
@@ -200,13 +202,30 @@ class CheckTest(unittest.TestCase):
 
     def test_updates_to_a_new_lane_get_branches_of_their_own(self):
         lists = {"images/nginx.txt": ["nginx:1"]}
-        for index in (0, 2):  # a default lane rule, and the minor-lane rule
-            with self.subTest(rule=index):
+        for rule in (mirror.LANE_RULES[0], MINOR_LANES):
+            with self.subTest(rule=rule):
                 config = json.loads(RENOVATE)
-                del config["packageRules"][index]["additionalBranchPrefix"]
+                del config["packageRules"][config["packageRules"].index(rule)]["additionalBranchPrefix"]
                 problems = check(lists, json.dumps(config))
                 self.assertEqual(len(problems), 1)
                 self.assertIn("renovate.json", problems[0])
+
+    def test_patches_are_looked_up_apart_from_minor_versions(self):
+        # Otherwise alpine/k8s 1.38.0, waiting for approval, hides 1.37.4 from the 1.37 lane.
+        lists = {"images/nginx.txt": ["nginx:1"]}
+        for rule, message in [(mirror.LANE_RULES[2], "needs the packageRules LANE_RULES"),
+                              (SEPARATE_PATCHES, "alpine/k8s in the minor-lane rule also needs a rule with")]:
+            with self.subTest(rule=rule):
+                config = json.loads(RENOVATE)
+                config["packageRules"].remove(rule)
+                problems = check(lists, json.dumps(config))
+                self.assertEqual(len(problems), 1)
+                self.assertIn(message, problems[0])
+        # Renovate rejects separateMinorPatch next to matchUpdateTypes, so there it doesn't count.
+        config = json.loads(RENOVATE)
+        config["packageRules"].remove(SEPARATE_PATCHES)
+        config["packageRules"][-1]["separateMinorPatch"] = True
+        self.assertEqual(len(check(lists, json.dumps(config))), 1)
 
     def test_the_repository_renovate_json_uses_the_grammar(self):
         minor_lanes, problems = mirror.check_renovate((mirror.ROOT / "renovate.json").read_text())
@@ -378,6 +397,66 @@ class SyncTest(unittest.TestCase):
     def test_a_missing_source(self):
         with self.assertRaisesRegex(mirror.SyncError, "not found"):
             mirror.sync_image(image("busybox:9"), self.registry)
+
+
+class TimeLimitTest(unittest.TestCase):
+    def setUp(self):
+        # A regctl that hangs, the way an upload over a bad connection does.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        script = Path(self.tmp.name) / "regctl"
+        script.write_text("#!/bin/sh\nexec sleep 30\n")
+        script.chmod(0o755)
+        env = {"PATH": f"{self.tmp.name}{os.pathsep}{os.environ['PATH']}", "GITHUB_ACTIONS": "",
+               "GITHUB_STEP_SUMMARY": str(Path(self.tmp.name) / "summary.md")}
+        env.update(dict.fromkeys(["REGISTRY_USERNAME", "REGISTRY_PASSWORD", "DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"], ""))
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_call_that_hangs_is_an_error(self):
+        with self.assertRaisesRegex(mirror.SyncError, "^regctl image copy did not finish in 0 seconds$"):
+            mirror.regctl("image", "copy", "a", "b", timeout=0.1)
+
+    def test_no_call_starts_after_the_deadline(self):
+        with mock.patch.object(mirror, "regctl") as regctl, self.assertRaisesRegex(mirror.SyncError, "limit of 20 minutes"):
+            mirror.regctl_until(time.monotonic() - 1)("manifest", "head", "a:1")
+        regctl.assert_not_called()
+
+    def test_a_call_gets_the_time_that_is_left(self):
+        with mock.patch.object(mirror, "regctl") as regctl:
+            mirror.regctl_until(time.monotonic() + 60)("manifest", "head", "a:1")
+            mirror.regctl_until(time.monotonic() + 3600)("manifest", "head", "a:1")
+        first, second = (call[1]["timeout"] for call in regctl.call_args_list)
+        self.assertTrue(50 < first <= 60, first)
+        self.assertEqual(second, mirror.CALL_SECONDS)
+
+    def test_a_call_cut_short_by_the_deadline_says_so(self):
+        with self.assertRaisesRegex(mirror.SyncError, "^the run reached its limit of 20 minutes$"):
+            mirror.regctl_until(time.monotonic() + 0.1)("image", "copy", "a", "b")
+        with mock.patch.object(mirror, "CALL_SECONDS", 0.1), self.assertRaisesRegex(mirror.SyncError, "did not finish"):
+            mirror.regctl_until(time.monotonic() + 60)("image", "copy", "a", "b")
+
+    def test_a_login_that_hangs_is_reported(self):
+        os.environ.update(REGISTRY_USERNAME="u", REGISTRY_PASSWORD="p", GITHUB_ACTIONS="true")
+        started = time.monotonic()
+        with mock.patch.object(mirror, "load", return_value={"images/a.txt": "a:1\n"}), \
+                mock.patch.object(mirror, "RUN_SECONDS", 0.5), mock.patch("builtins.print") as out:
+            self.assertEqual(mirror.sync(2), 1)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertTrue(out.call_args[0][0].startswith("::error::login failed: the run reached its limit"))
+        self.assertIn("1 images: none synced, login failed", (Path(self.tmp.name) / "summary.md").read_text())
+
+    def test_a_run_that_hangs_still_reports_every_image(self):
+        lists = {f"images/{name}.txt": f"{name}:1\n" for name in "abcdef"}
+        started = time.monotonic()
+        with mock.patch.object(mirror, "load", return_value=lists), mock.patch.object(mirror, "RUN_SECONDS", 0.5), \
+                mock.patch("builtins.print") as out:
+            self.assertEqual(mirror.sync(2), 1)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn(mock.call("6 images: 0 current, 0 synced, 6 failed"), out.call_args_list)
+        summary = (Path(self.tmp.name) / "summary.md").read_text()
+        self.assertEqual(summary.count("| **failed** |"), 6)
 
 
 class PlanTest(unittest.TestCase):

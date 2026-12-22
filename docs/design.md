@@ -45,7 +45,9 @@ images/<group>.txt
 2. 读目标 index 的注解，digest 相同就结束；
 3. 否则按 digest 读源 manifest（之后的每一步看到的都是同一个版本），选出 `linux/amd64` 和 `linux/arm64`，按 digest 逐个复制，再推一个只含这两项、带注解的 OCI index。源是单个 manifest 时，读它的 config 得到平台，包成只有一项的 index。
 
-结果：目标始终等于源的当前内容；稳态下每个镜像只有两次请求；复制失败了，下一次运行会重试，所以 workflow 每天定时跑一次。上游同一 tag 的内容不变时，重复运行不会改动目标。
+结果：目标始终等于源的当前内容；稳态下每个镜像只有两次请求；复制失败了，会马上换一台 runner 重试一次，再失败就等下一次运行，所以 workflow 每天定时跑一次。上游同一 tag 的内容不变时，重复运行不会改动目标。
+
+**时限和换机重试。** GitHub 的 runner 有的在 Azure，有的在 AWS。2026-11-27 到 12-22 的 40 次运行里，Azure 上的 34 次全部正常，最慢的是 9 分钟复制完 50 个镜像；AWS 上的 6 次有 4 次很慢或失败，其中 12-03 那次跑满 6 小时被 GitHub 取消，没有汇总，也看不出缺了哪个镜像。所以一次 regctl 调用最多 10 分钟，一次运行最多 20 分钟，到时限就把没完成的镜像报为失败并正常结束。在慢的 runner 上等下去没有意义，由第二个 job（`retry`）换一台 runner 再跑一遍；已经传到 ACR 的层不会重传。
 
 一个目标只能有一个来源。两个不同的源指向同一个目标时，sync 拒绝同步它们并报错，不让结果取决于执行顺序。完全相同的重复行只同步一次。
 
@@ -59,7 +61,11 @@ images/<group>.txt
 | 0.x，semver | 只在次版本内兼容 | 次版本，如 metabase 的 0.65、OTel Collector 的 0.162 |
 | 每个次版本是一条发行线 | 次版本内兼容 | 次版本，在 `renovate.json` 的 minor-lane 规则里登记（`alpine/k8s` 跟随 Kubernetes，kubectl 与集群最多差一个次版本；`mongo` 的正式版本是 X.0，8.1～8.3 是快速发布版） |
 
-`images/*.txt` 的每一行就是一条线。`renovate.json` 用两条规则表达默认策略（`mirror.py` 的 `LANE_RULES`，`check` 要求它们存在）：跨主版本的升级，以及 0.x 的跨次版本升级，都要在 Dependency Dashboard 上批准，不会直接开 PR。所以 Renovate 只会在一条线内升级，不同线的行永远不会被并成一行。跨线的升级还要走自己的分支（`additionalBranchPrefix: "new-lane-"`，分支名形如 `renovate/new-lane-node-26.x`）：Renovate 按目标版本给分支命名，node 24→26 和 node 26.13.0→26.13.1 原本都叫 `renovate/node-26.x`，补丁版本就会和跨线升级一起卡在审批上；已有的 PR 也会把跨线的改动并进来（2026-11-28 第一次在新布局上运行时就是这样）。`check` 要求每条线规则和 minor-lane 规则都带这个前缀。以前只有 node 有三条 `allowedVersions` 规则，现在两条规则覆盖所有镜像、所有大版本。
+`images/*.txt` 的每一行就是一条线。`renovate.json` 用前两条规则表达默认策略（`mirror.py` 的 `LANE_RULES`，`check` 要求它们存在）：跨主版本的升级，以及 0.x 的跨次版本升级，都要在 Dependency Dashboard 上批准，不会直接开 PR。所以 Renovate 只会在一条线内升级，不同线的行永远不会被并成一行。跨线的升级还要走自己的分支（`additionalBranchPrefix: "new-lane-"`，分支名形如 `renovate/new-lane-node-26.x`）：Renovate 按目标版本给分支命名，node 24→26 和 node 26.13.0→26.13.1 原本都叫 `renovate/node-26.x`，补丁版本就会和跨线升级一起卡在审批上；已有的 PR 也会把跨线的改动并进来（2026-11-28 第一次在新布局上运行时就是这样）。`check` 要求每条线规则和 minor-lane 规则都带这个前缀。以前只有 node 有三条 `allowedVersions` 规则，现在两条规则覆盖所有镜像、所有大版本。
+
+**补丁要单独查。** Renovate 默认把补丁和次版本放在一起，只提出其中最新的一个。以次版本为界的线因此会停住：上游一发布新的次版本，它就等在审批里，线内的补丁不再有 PR，已有的 PR 也会被自动关闭（2026-12 的 `alpine/k8s` 1.37.4 和 metabase 0.65.9.4 就是这样）。所以 0.x 和 minor-lane 镜像各有一条 `separateMinorPatch: true` 的规则，`check` 要求它们存在。它不能写进上面的规则：`matchUpdateTypes` 在查询之后才知道，Renovate 会把两者写在一起判为配置错误。主版本的线不需要它，否则同一行会同时有补丁和次版本两个 PR。
+
+**PR 数量不设上限**（`prConcurrentLimit: 0`）。每条线同时最多一个 PR，数量本来就有界；设了上限，积压占满之后，新的补丁就悄悄地不再有 PR。
 
 新的一条线靠人加一行：Dashboard 的「Pending Approval」列出上游的新主版本，作为提醒。如果在 Dashboard 上批准，Renovate 会开一个**替换**旧行的 PR，旧的线就丢了；所以 `check-prs` 比较合入前后的线，丢了线的 PR 标为 failure，提示改为新增一行。Renovate 只改 tag、不删行，所以合入后少了某条线，就说明它把一行挪到了别的线上。
 
@@ -73,12 +79,15 @@ images/<group>.txt
 | 每行符合语法；`renovate.json` 逐字使用同一表达式 | Renovate 看不到某一行，这一行永远不升级 |
 | 一个目标只有一行 | 重复行；两个源争同一个目标 |
 | 每条线只有一行 | 同一条线上的两行会被 Renovate 升级成同一个 tag（metabase 47 行剩 5 个版本、act_runner、node 14.x 都发生过） |
-| `renovate.json` 含有 `LANE_RULES` | 线的规则被删掉后，Renovate 又开始跨线升级 |
+| `renovate.json` 含有 `LANE_RULES` | 线的规则被删掉后，Renovate 又开始跨线升级，或者 0.x 的补丁被新的次版本挡住 |
+| minor-lane 镜像也在一条 `separateMinorPatch` 规则里 | 新的次版本挡住线内的补丁 |
 | 目标 tag 不超过 128 个字符 | 推送时才失败 |
 
 「同一条线」按 Renovate docker versioning 的规则判断：同一镜像、同一 tag 后缀、同样多的版本位数、同一仓库和前缀，并且在同一个主版本（0.x 和 minor-lane 镜像是同一个次版本）。
 
 Renovate 的 PR 上 Check 要人工批准才会运行，所以 `renovate.yml` 在 Renovate 之后运行 `mirror.py check-prs`：对每个开放的 Renovate PR，用 `git merge-tree` 算出合入 `main` 后的树，对其中的 `images/` 和 `renovate.json` 做同样的检查，再确认 `main` 的每条线都还在，结果作为 `mirror/check` 提交状态写到 PR 的 head 上。它只读取文件，不执行 PR 里的任何东西。
+
+**自建的 Elasticsearch 镜像**（`custom/elasticsearch/`）依赖为同一个 Elasticsearch 版本发布的 velocity 插件，而插件总是晚于 Elasticsearch 发布。所以它的升级不和 `images/elasticsearch.txt` 放在一个 PR 里，而是等在 Dashboard 上（分支 `renovate/custom-*`），插件发布后再批准。Renovate 只改 Elasticsearch 的版本，插件自身的版本（`VELOCITY_VERSION`）变了要在同一个 PR 里手动改。PR 上会试构建一次，只构建 `linux/amd64`，不推送；和 Check 一样，它在 Renovate 的 PR 上要人工批准才会运行，而 `mirror/check` 不看 Dockerfile，所以要等试构建通过再合并。
 
 ## 6. 实现
 

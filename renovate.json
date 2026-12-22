@@ -12,7 +12,7 @@
   "semanticCommitType": "fix",
   "semanticCommitScope": "deps",
   "commitMessageTopic": "{{depName}}",
-  "prConcurrentLimit": 20,
+  "prConcurrentLimit": 0,
   "prHourlyLimit": 20,
   "packageRules": [
     {
@@ -39,6 +39,14 @@
       "additionalBranchPrefix": "new-lane-"
     },
     {
+      "description": "Lanes for 0.x: look up patches apart from minor versions. Otherwise Renovate only offers the newest of the two, so a new minor version, which waits for approval, hides every patch of the lane. This cannot go in the rule above: matchUpdateTypes applies after the lookup.",
+      "matchFileNames": [
+        "images/*.txt"
+      ],
+      "matchCurrentVersion": "/^v?0\\./",
+      "separateMinorPatch": true
+    },
+    {
       "description": "Minor lanes: these upstreams start a new release line at every minor version (alpine/k8s follows Kubernetes, and kubectl supports one minor version of skew; MongoDB's releases are X.0, and 8.1 to 8.3 are rapid releases).",
       "matchFileNames": [
         "images/*.txt"
@@ -54,6 +62,17 @@
       "additionalBranchPrefix": "new-lane-"
     },
     {
+      "description": "Minor lanes: look up patches apart from minor versions, as for 0.x. mirror.py check requires every image of the rule above here too.",
+      "matchFileNames": [
+        "images/*.txt"
+      ],
+      "matchDepNames": [
+        "alpine/k8s",
+        "mongo"
+      ],
+      "separateMinorPatch": true
+    },
+    {
       "description": "gitea/runner-images tags are ubuntu-<release>-v<yy.mm.dd>. Keep each Ubuntu release and move to its newest dated build; a date is not a compatibility boundary, so a new year needs no approval and no branch of its own.",
       "matchFileNames": [
         "images/*.txt"
@@ -67,6 +86,14 @@
       "prBodyNotes": [
         "Before merging, check that the new image still ships Node.js 24: the Gitea runner on linyi-k8s sets `runner.node_download: false` and runs JS actions with the image's Node.js."
       ]
+    },
+    {
+      "description": "The custom Elasticsearch image needs an elasticsearch-script-velocity release for the same Elasticsearch version. Keep its update out of the pull request for images/elasticsearch.txt, and approve it on the Dependency Dashboard once that release exists.",
+      "matchFileNames": [
+        "custom/elasticsearch/Dockerfile"
+      ],
+      "dependencyDashboardApproval": true,
+      "additionalBranchPrefix": "custom-"
     }
   ],
   "customManagers": [
