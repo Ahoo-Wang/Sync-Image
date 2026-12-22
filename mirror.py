@@ -33,6 +33,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -66,6 +67,13 @@ VERSION = re.compile(r"v?(?P<release>\d+(?:\.\d+)*)(?P<suffix>-.+)?")
 # in a minor-lane rule: matchUpdateTypes ["minor"], dependencyDashboardApproval
 # true, the image in matchDepNames and additionalBranchPrefix NEW_LANE_PREFIX.
 #
+# Where a lane is a minor version, patches must be looked up on their own.
+# Renovate otherwise offers only the newest of all minor versions and patches,
+# so the next minor version, waiting for approval, hides every patch of the
+# lane. That takes a rule of its own with separateMinorPatch, for 0.x here and
+# for the images in minor-lane rules: Renovate rejects the option in a rule
+# with matchUpdateTypes, which is only known after the lookup.
+#
 # Updates to another lane get branches of their own. Renovate names a branch
 # after the target version, so node 24 -> 26 and node 26.13.0 -> 26.13.1 would
 # share renovate/node-26.x, and the patch would wait for approval with it, or
@@ -76,6 +84,7 @@ LANE_RULES = [
      "additionalBranchPrefix": NEW_LANE_PREFIX},
     {"matchFileNames": ["images/*.txt"], "matchCurrentVersion": "/^v?0\\./", "matchUpdateTypes": ["minor"],
      "dependencyDashboardApproval": True, "additionalBranchPrefix": NEW_LANE_PREFIX},
+    {"matchFileNames": ["images/*.txt"], "matchCurrentVersion": "/^v?0\\./", "separateMinorPatch": True},
 ]
 
 # Every destination index records the source it was built from. A run copies
@@ -84,6 +93,13 @@ SOURCE_NAME = "io.github.ahoo-wang.sync-image.source.name"
 SOURCE_DIGEST = "io.github.ahoo-wang.sync-image.source.digest"
 OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 INDEX_TYPES = {OCI_INDEX, "application/vnd.docker.distribution.manifest.list.v2+json"}
+
+# A full copy of 50 images took 9 minutes on a runner with a normal connection
+# to ACR. Some runners have one so slow that a run took 6 hours and GitHub
+# cancelled it, with no summary. Give up well before that: the Sync workflow
+# then tries again on another runner, and layers already in ACR are kept.
+CALL_SECONDS = 10 * 60
+RUN_SECONDS = 20 * 60
 
 STATUS_CONTEXT = "mirror/check"
 
@@ -193,7 +209,7 @@ def check(files: Files) -> List[Problem]:
             message = (f"Renovate would update this line and {first.path}:{first.line} to the same tag, "
                        f"both are in lane {found[1]}; keep one line per lane")
             if image.name not in minor_lanes and "." not in found[1]:
-                message += (f', or add "{image.name}" to the minor-lane rule in renovate.json if each of its '
+                message += (f', or add "{image.name}" to both minor-lane rules in renovate.json if each of its '
                             "minor versions is a release line of its own")
             problems.append(Problem(image.path, image.line, message))
     return sorted(problems, key=lambda p: (p.path, p.line))
@@ -253,8 +269,10 @@ def check_renovate(text: Optional[str]) -> Tuple[Set[str], List[Problem]]:
     if any(rule not in rules for rule in LANE_RULES):
         problems.append(Problem("renovate.json", 0, "needs the packageRules LANE_RULES (see mirror.py), "
                                                     "which keep every line in its lane"))
-    minor_lanes = set()
+    minor_lanes, separate_patches = set(), set()
     for rule in rules:
+        if rule.get("separateMinorPatch") is True and not {"matchUpdateTypes", "matchCurrentVersion"} & set(rule):
+            separate_patches.update(rule.get("matchDepNames", []))
         if rule.get("matchUpdateTypes") == ["minor"] and rule.get("dependencyDashboardApproval") is True \
                 and "matchCurrentVersion" not in rule:
             minor_lanes.update(rule.get("matchDepNames", []))
@@ -262,6 +280,11 @@ def check_renovate(text: Optional[str]) -> Tuple[Set[str], List[Problem]]:
                 problems.append(Problem("renovate.json", 0, f'the minor-lane rule for {", ".join(rule.get("matchDepNames", []))} '
                                                             f'needs "additionalBranchPrefix": "{NEW_LANE_PREFIX}", so '
                                                             "updates to a new lane get branches of their own"))
+    hidden = sorted(minor_lanes - separate_patches)
+    if hidden:
+        problems.append(Problem("renovate.json", 0, f'{", ".join(hidden)} in the minor-lane rule also needs a rule with '
+                                                    '"separateMinorPatch": true and no matchUpdateTypes, or a new minor '
+                                                    "version hides the patches of the lane"))
     return minor_lanes, problems
 
 
@@ -275,12 +298,29 @@ class SyncError(Exception):
 Regctl = Callable[..., bytes]
 
 
-def regctl(*args: str, input: Optional[bytes] = None) -> bytes:
-    result = subprocess.run(["regctl", *args], input=input, capture_output=True)
+def regctl(*args: str, input: Optional[bytes] = None, timeout: float = CALL_SECONDS) -> bytes:
+    try:
+        result = subprocess.run(["regctl", *args], input=input, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SyncError(f"regctl {' '.join(args[:2])} did not finish in {timeout:.0f} seconds") from None
     if result.returncode:
         lines = result.stderr.decode(errors="replace").strip().splitlines()
         raise SyncError(lines[-1] if lines else f"regctl {' '.join(args[:2])} failed")
     return result.stdout
+
+
+def regctl_until(deadline: float) -> Regctl:
+    """regctl, but no call runs past deadline, a time.monotonic() value."""
+    def run(*args: str, input: Optional[bytes] = None) -> bytes:
+        left = deadline - time.monotonic()
+        if left > 0:
+            try:
+                return regctl(*args, input=input, timeout=min(left, CALL_SECONDS))
+            except SyncError:
+                if time.monotonic() < deadline:
+                    raise
+        raise SyncError(f"the run reached its limit of {RUN_SECONDS // 60} minutes")
+    return run
 
 
 def plan(images: List[Image]) -> Tuple[List[Image], List[Problem]]:
@@ -399,15 +439,17 @@ def sync(jobs: int) -> int:
     problems += refused
     for problem in problems:
         annotate(problem)
+    run = regctl_until(time.monotonic() + RUN_SECONDS)
     try:
-        login()
+        login(run)
     except SyncError as error:
-        print(f"error: login failed: {error}")
+        report(f"login failed: {error}")
+        write_summary(f"{len(todo)} images: none synced, login failed: {error}", [], [])
         return 1
 
     current, synced, failed = 0, [], []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {pool.submit(sync_image, image): image for image in todo}
+        futures = {pool.submit(sync_image, image, run): image for image in todo}
         for future in as_completed(futures):
             image = futures[future]
             try:
@@ -537,13 +579,16 @@ def github_repo() -> str:
 
 
 def annotate(problem: Problem) -> None:
-    """Print a problem; on GitHub Actions also as an annotation on the file."""
+    """Report a problem; on GitHub Actions as an annotation on the file."""
+    report(str(problem), f" file={problem.path}" + (f",line={problem.line}" if problem.line else ""))
+
+
+def report(error: str, where: str = "") -> None:
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        where = f"file={problem.path}" + (f",line={problem.line}" if problem.line else "")
-        text = str(problem).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::error {where}::{text}")
+        text = error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error{where}::{text}")
     else:
-        print(f"error: {problem}")
+        print(f"error: {error}")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
