@@ -25,9 +25,9 @@ jobs:
   sync:
     name: Sync images
     runs-on: ubuntu-latest
-    # A backstop: mirror.py stops by itself after 20 minutes and reports what
+    # A backstop: mirror.py stops by itself after 30 minutes and reports what
     # is missing, which a cancelled job cannot do.
-    timeout-minutes: 30
+    timeout-minutes: 40
     # The retry job decides whether the run failed. This covers the steps before
     # Sync; the same setting on the Sync step keeps this job green as well.
     continue-on-error: true
@@ -64,5 +64,5 @@ jobs:
     needs: sync
     if: ${{ !cancelled() && needs.sync.outputs.outcome != 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps: *steps

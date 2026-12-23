@@ -98,8 +98,8 @@ INDEX_TYPES = {OCI_INDEX, "application/vnd.docker.distribution.manifest.list.v2+
 # to ACR. Some runners have one so slow that a run took 6 hours and GitHub
 # cancelled it, with no summary. Give up well before that: the Sync workflow
 # then tries again on another runner, and layers already in ACR are kept.
-CALL_SECONDS = 10 * 60
-RUN_SECONDS = 20 * 60
+CALL_SECONDS = 15 * 60
+RUN_SECONDS = 30 * 60
 
 STATUS_CONTEXT = "mirror/check"
 

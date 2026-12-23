@@ -419,7 +419,7 @@ class TimeLimitTest(unittest.TestCase):
             mirror.regctl("image", "copy", "a", "b", timeout=0.1)
 
     def test_no_call_starts_after_the_deadline(self):
-        with mock.patch.object(mirror, "regctl") as regctl, self.assertRaisesRegex(mirror.SyncError, "limit of 20 minutes"):
+        with mock.patch.object(mirror, "regctl") as regctl, self.assertRaisesRegex(mirror.SyncError, "limit of 30 minutes"):
             mirror.regctl_until(time.monotonic() - 1)("manifest", "head", "a:1")
         regctl.assert_not_called()
 
@@ -432,7 +432,7 @@ class TimeLimitTest(unittest.TestCase):
         self.assertEqual(second, mirror.CALL_SECONDS)
 
     def test_a_call_cut_short_by_the_deadline_says_so(self):
-        with self.assertRaisesRegex(mirror.SyncError, "^the run reached its limit of 20 minutes$"):
+        with self.assertRaisesRegex(mirror.SyncError, "^the run reached its limit of 30 minutes$"):
             mirror.regctl_until(time.monotonic() + 0.1)("image", "copy", "a", "b")
         with mock.patch.object(mirror, "CALL_SECONDS", 0.1), self.assertRaisesRegex(mirror.SyncError, "did not finish"):
             mirror.regctl_until(time.monotonic() + 60)("image", "copy", "a", "b")
