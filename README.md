@@ -95,7 +95,7 @@ which doesn't count against Docker Hub's pull limit. Every mirrored index
 records the digest it was built from. When the two match, there is nothing to
 do. Otherwise sync copies the `linux/amd64` and `linux/arm64` images by digest
 and pushes a new index with just those two. Attestation manifests are left out,
-because ACR rejects them. A run stops after 20 minutes and reports what is
+because ACR rejects them. A run stops after 30 minutes and reports what is
 missing. If anything failed, a second job tries again on another runner,
 because some runners have a very slow connection to ACR.
 
